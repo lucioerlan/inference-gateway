@@ -15,6 +15,17 @@ flowchart LR
   M --> R[Recording and alert rules]
 ```
 
+## Two tenants, one overloaded endpoint
+
+Take a provider named `local` that returns 429. The table shows how the gateway handles the same prompt under two credentials. Each row consumes a single admission ticket.
+
+| Tenant | Approved order | Reservation | Outcome |
+| --- | --- | --- | --- |
+| Regional | `local` | Local price | HTTP 503 and zero debit |
+| Flexible | `local`, `standby` | Higher of the two estimates | Stream from standby, settle at its price if usage arrives |
+
+A third provider can be online and still receive neither request. The [route specification](docs/specs/tenant-routes.md) and [HTTP cases](test/tenant-routes.test.js) explain why the price estimate and dispatch share a plan.
+
 ## A reproducible failure scenario
 
 Docker Compose starts two gateway containers, a shared Valkey ledger and a deterministic provider. The monitoring profile adds Prometheus. All published ports bind to loopback. Node.js 22 or 24 runs the verification client. No external model credentials are needed.
