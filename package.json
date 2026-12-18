@@ -1,0 +1,9 @@
+{
+  "name": "llm-gateway-lab",
+  "version": "1.0.0",
+  "description": "A local experiment in reliable LLM streaming, budgets and provider failover",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.js", "test": "node --test", "demo": "node demo.js" }
+}
