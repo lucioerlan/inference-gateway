@@ -6,8 +6,8 @@ Use a dedicated kind cluster and an explicit context. The script creates a fresh
 
 ```sh
 kind create cluster --name inference
-docker build --provenance=false -t inference-gateway:2.0.0 .
-kind load docker-image inference-gateway:2.0.0 --name inference
+docker build --provenance=false -t inference-gateway:2.1.0 .
+kind load docker-image inference-gateway:2.1.0 --name inference
 ./scripts/sandbox.sh kind-inference
 kubectl --context kind-inference -n inference-demo port-forward service/gateway 18081:8080 19091:9090
 ```
@@ -29,7 +29,7 @@ Use random high-entropy bearer tokens. SHA-256 here is a lookup digest for rando
 ```sh
 helm upgrade --install gateway ./chart -n inference \
   --set image.repository=registry.example.org/platform/inference-gateway \
-  --set-string image.tag=2.0.0 \
+  --set-string image.tag=2.1.0 \
   --set autoscaling.enabled=true \
   --set 'networkPolicy.providerCidrs[0]=192.0.2.8/32' \
   --wait --timeout 5m
