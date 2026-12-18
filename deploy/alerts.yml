@@ -1,0 +1,32 @@
+groups:
+  - name: inference-gateway
+    rules:
+      - record: gateway:inference_requests:rate5m
+        expr: sum by (job, namespace) (rate(gateway_requests_total{status=~"complete|partial|timeout|upstream_error|overloaded"}[5m]))
+      - record: gateway:failed_inference:rate5m
+        expr: sum by (job, namespace) (rate(gateway_requests_total{status=~"partial|timeout|upstream_error|overloaded"}[5m]))
+      - record: gateway:estimated_usd_per_hour:rate15m
+        expr: sum by (job, namespace, source) (rate(gateway_charge_microusd_total[15m])) * 3600 / 1e6
+      - alert: InferenceLedgerErrors
+        expr: sum by (job, namespace) (increase(gateway_ledger_errors_total[5m])) > 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Inspect Valkey connectivity, memory pressure and lease expiry"
+      - alert: InferenceFailures
+        expr: |
+          (gateway:failed_inference:rate5m / gateway:inference_requests:rate5m > 0.02)
+          and (gateway:inference_requests:rate5m > 0.2)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "More than two percent of provider-bound streams failed"
+      - alert: InferenceBudgetRejections
+        expr: sum by (job, namespace) (increase(gateway_requests_total{status="budget"}[10m])) > 5
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Review prices, conservative debits and tenant limits"

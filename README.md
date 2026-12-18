@@ -1,83 +1,65 @@
-# LLM Gateway Lab
+# Inference Gateway
 
-A stream can stop halfway through a sentence and still have an HTTP 200 response. How should a gateway report the outcome? When is it safe to switch providers? What happens to the reserved budget?
+A multi-tenant gateway for streaming language models. It coordinates request admission across replicas, accounts for inference costs and preserves a single answer when a provider fails mid-stream.
 
-This small Node.js lab explores those questions with two deterministic providers running in memory. It uses no API keys, network model calls, dependencies or training data. The answer is deliberately fixed so a missing fragment is easy to spot.
-
-## Run the experiment
-
-Use Node.js 22 or later. No installation step is needed.
-
-```sh
-npm test
-npm run demo
-```
-
-The demo starts a loopback server on a temporary port, runs four requests, prints the counters and stops.
-
-```text
-normal 200 primary complete "The answer is 42."
-retry 200 backup complete "The answer is 42."
-truncated 200 primary partial "The answer"
-error 200 primary partial "The answer"
-```
-
-Both a quiet end of stream and an explicit provider failure produce a partial result once the first fragment has been sent. The caller can preserve the incomplete text and offer a retry without appending a second answer to the first.
-
-## Try the HTTP interface
-
-Run `npm start` in one terminal. In another, try the following commands.
-
-```sh
-curl -N http://127.0.0.1:8787/stream \
-  -H 'Content-Type: application/json' \
-  -d '{"scenario":"truncated","limit":4}'
-curl http://127.0.0.1:8787/metrics
-```
-
-```text
-data: {"type":"delta","text":"The","provider":"primary"}
-
-data: {"type":"delta","text":" answer","provider":"primary"}
-
-data: {"type":"finish","provider":"primary","status":"partial"}
-```
-
-| Input | Default | Meaning |
-| --- | --- | --- |
-| `scenario` | `normal` | `retry` fails before output, `truncated` closes silently, `error` throws after two fragments |
-| `limit` | 4 | Integer from 1 to 16. Each emitted fragment costs one simulated credit |
-
-A limit of two produces the same short text as a truncated connection but ends with `limit`. The distinction matters for diagnostics.
-
-## Control flow
+[Request lifecycle](docs/design.md) · [Deployment and incident response](docs/operations.md) · [Helm chart](chart) · [Prometheus rules](deploy/alerts.yml)
 
 ```mermaid
 flowchart LR
-  A[Request] --> B{Reserve credits}
-  B -->|Denied| C[HTTP 429]
-  B -->|Granted| P[Primary]
-  P -->|Failure before output| F[Backup]
-  P --> S[Stream]
-  F --> S
-  S --> E{Terminal event}
-  E -->|Received| T[Complete]
-  E -->|Missing after output| U[Partial]
-  T --> M[Settle credits and metrics]
-  U --> M
+  C[Client] -->|Bearer token and JSON| G[Gateway replicas]
+  G <-->|Reserve and settle| V[(Valkey)]
+  G -->|Generation| P[Primary model]
+  G -.->|429 or 503 before streaming| S[Secondary model]
+  G -->|Server-sent events| C
+  M[Prometheus] -->|Private admin port| G
+  M --> R[Recording and alert rules]
 ```
 
-- The wallet starts with 100 credits shared by the process. Reservation happens before the first asynchronous provider call. Unused credits return on settlement, including cancellation.
-- A provider can be replaced only before the first fragment. If neither provider can start, the final status is `unavailable`.
-- A disconnected client cannot receive a terminal event. The server records `cancelled` and the client should treat a missing terminal event as incomplete.
-- Metrics count outcomes and simulated costs. No prompt or generated text is logged by the server.
+## A reproducible failure scenario
 
-## Limits of the model
+Docker Compose starts two gateway containers, a shared Valkey ledger and a deterministic provider. The monitoring profile adds Prometheus. All published ports bind to loopback. Node.js 22 or 24 runs the verification client. No external model credentials are needed.
 
-The providers expose an internal async iterator. The HTTP API uses a custom Server-Sent Events format. A real adapter needs provider-specific terminal events, deadlines, backpressure handling and an idempotent accounting store. Fragments have no fixed relationship to tokens or actual prices.
+```sh
+docker compose --profile monitoring up --build -d --wait
+npm run demo
+```
 
-The demo client buffers events for concise output. Use `curl -N` to watch delivery. This is a local teaching project with no authentication or persistent storage. Keep it on loopback.
+[The client](examples/demo.js) opens a slow stream on each replica before sending 18 additional requests. It checks that both replicas share the two-slot limit, that the excess requests receive HTTP 429, and that a dropped stream ends without a success marker. These assertions exercise correctness under contention. Hardware capacity and model throughput require separate measurements.
 
-## Where to read next in the code
+```sh
+curl -N http://127.0.0.1:18081/v1/chat/completions \
+  -H 'Authorization: Bearer demo-only' \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"chat","stream":true,"max_tokens":8,"messages":[{"role":"user","content":"drop"}]}'
+```
 
-[Routing and accounting](gateway.js) · [HTTP transport](server.js) · [Integration tests](test/gateway.test.js)
+Change the first message to exercise each provider behavior.
+
+| Message | Expected outcome |
+| --- | --- |
+| `normal` | Four deltas, finish reason, usage, then `[DONE]` |
+| `retry` | Primary returns 503 and the secondary completes the stream |
+| `slow` | The slot stays occupied while the provider emits four delayed deltas |
+| `drop` | HTTP 200, two deltas, then an SSE error with code `partial` |
+
+Inspect [Prometheus](http://127.0.0.1:19090) and [replica metrics](http://127.0.0.1:19091/metrics). Run `docker compose --profile monitoring down` to stop. The local ledger volume persists across restarts.
+
+## HTTP contract
+
+The public listener accepts a streaming subset of Chat Completions on port 8080. Use exactly the four JSON fields shown above. The gateway maps the logical model `chat` to the configured upstream model. Each message carries a text `content` and one of the roles `system`, `user` or `assistant`. Limits are 64 messages, 65,536 request bytes and 1–4,096 requested output tokens. Tools, media and provider overrides are unsupported.
+
+Before output, errors are JSON. Quota denials distinguish `parallel`, `rate` and `budget`. Ledger failure and exhausted overload routes return 503. A deadline before output returns 504. After output, clients must inspect SSE events and treat a missing `[DONE]` as incomplete. A disconnect can prevent delivery of the error event.
+
+## Engineering checks
+
+```sh
+npm ci --ignore-scripts
+npm test
+# Integration requires a disposable Valkey instance at TEST_REDIS_URL
+TEST_REDIS_URL=redis://127.0.0.1:6379 npm run integration
+helm lint ./chart --strict
+```
+
+The [integration suite](test/integration/cluster.test.js) exercises independent HTTP listeners and ledger connections in one process. The Compose client crosses process boundaries. [CI](.github/workflows/check.yml) also verifies the chart variants, Prometheus configuration and container build.
+
+This implementation targets a single authoritative ledger and a trusted set of compatible model endpoints. Read the [cost assumptions](docs/design.md) and [deployment prerequisites](docs/operations.md) before routing sensitive traffic.

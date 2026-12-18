@@ -1,0 +1,28 @@
+replicas: 2
+image:
+  repository: inference-gateway
+  tag: "2.0.0"
+  pullPolicy: IfNotPresent
+existingSecret: gateway-runtime
+deadlineMs: 30000
+allowHttp: false
+resources:
+  requests:
+    cpu: 100m
+    memory: 96Mi
+  limits:
+    cpu: "1"
+    memory: 256Mi
+autoscaling:
+  enabled: false
+  maxReplicas: 8
+  targetCPU: 65
+networkPolicy:
+  enabled: true
+  # Replace this with the egress proxy or model endpoint CIDRs.
+  providerCidrs: []
+monitor:
+  enabled: false
+  # Namespace of an external Prometheus instance. Empty means this namespace.
+  scraperNamespace: ""
+  labels: {}

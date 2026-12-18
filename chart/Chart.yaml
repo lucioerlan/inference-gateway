@@ -1,0 +1,6 @@
+apiVersion: v2
+name: inference-gateway
+description: Admission-controlled, multi-tenant model streaming gateway
+type: application
+version: 2.0.0
+appVersion: "2.0.0"

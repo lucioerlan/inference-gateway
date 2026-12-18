@@ -1,11 +1,22 @@
-name: Node checks
+name: Gateway checks
 on: [push, pull_request]
 permissions:
   contents: read
+concurrency:
+  group: gateway-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 jobs:
-  test:
+  runtime:
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
+    services:
+      ledger:
+        image: valkey/valkey:9.1-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "valkey-cli ping" --health-interval 2s
+          --health-timeout 2s --health-retries 10
     steps:
       - uses: actions/checkout@v4
         with:
@@ -13,5 +24,26 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts
       - run: npm test
+      - run: npm run integration
+  platform:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: azure/setup-helm@v4
+      - run: helm lint ./chart --strict
+      - run: helm template gateway ./chart --set autoscaling.enabled=true --set monitor.enabled=true > /dev/null
+      - run: docker compose --profile monitoring config --quiet
+      - run: docker compose --profile monitoring run --rm --entrypoint /bin/promtool prometheus check config /etc/prometheus/prometheus.yml
+      - run: docker compose up -d --build --wait --wait-timeout 90
       - run: npm run demo
+      - if: always()
+        run: docker compose down -v

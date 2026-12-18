@@ -1,72 +1,115 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { once } from 'node:events'
-import { createGateway } from '../server.js'
-import { route, Wallet, counters } from '../gateway.js'
+import { relay } from '../src/stream.js'
+import { digest, loadConfig } from '../src/config.js'
 
-async function open(t, credits) {
-  const server = createGateway(credits).listen(0, '127.0.0.1')
-  t.after(() => server.close())
-  await once(server, 'listening')
-  const base = 'http://127.0.0.1:' + server.address().port
-  return {
-    send: body => fetch(base + '/stream', {
-      method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify(body)
-    }),
-    stats: () => fetch(base + '/metrics').then(r => r.json())
-  }
+const provider = {
+  id: 'primary',
+  input: 2,
+  output: 4,
+  model: 'private-model',
+  url: 'https://example.invalid/v1/chat/completions',
+}
+const tenant = { id: 'client', keyHash: digest('fixture'), daily: 1000, parallel: 5, rpm: 20 }
+const env = {
+  UPSTREAMS: JSON.stringify([provider]),
+  TENANTS: JSON.stringify([tenant]),
+  LEDGER_URL: 'redis://localhost:6379',
 }
 
-for (const [scenario, limit, provider, status, count] of [
-  ['normal', 4, 'primary', 'complete', 4], ['retry', 4, 'backup', 'complete', 4],
-  ['truncated', 4, 'primary', 'partial', 2], ['error', 4, 'primary', 'partial', 2],
-  ['normal', 2, 'primary', 'limit', 2]
+test('reject duplicate identities, tenant keys and invalid prices', () => {
+  for (const tenants of [
+    [tenant, tenant],
+    [tenant, { ...tenant, id: 'other' }],
+    [{ ...tenant, id: '{id}' }],
+    [{ ...tenant, parallel: 0 }],
+  ]) {
+    assert.throws(() => loadConfig({ ...env, TENANTS: JSON.stringify(tenants) }))
+  }
+  for (const providers of [
+    [provider, provider],
+    [{ ...provider, input: -1 }],
+    [{ ...provider, output: 0.01 }],
+    [{ ...provider, url: provider.url + '?key=x' }],
+  ]) {
+    assert.throws(() => loadConfig({ ...env, UPSTREAMS: JSON.stringify(providers) }))
+  }
+})
+
+const delta = { choices: [{ delta: { content: 'hello' } }], model: 'private-model' }
+const finish = { choices: [{ finish_reason: 'stop' }] }
+const usage = { choices: [], usage: { prompt_tokens: 10, completion_tokens: 4 } }
+function response(...events) {
+  return new Response(
+    events.map((e) => 'data: ' + (typeof e === 'string' ? e : JSON.stringify(e)) + '\n\n').join(''),
+    {
+      headers: { 'content-type': 'text/event-stream' },
+    },
+  )
+}
+async function run(t, responses) {
+  const calls = []
+  const output = []
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url, options })
+    return responses.shift()
+  })
+  const result = await relay({
+    providers: [provider, { ...provider, id: 'backup' }],
+    payload: { model: 'chat' },
+    signal: new AbortController().signal,
+    send: (data) => output.push(data),
+    requestId: 'request',
+    stats: { start: performance.now(), first: { observe() {} }, overload: { inc() {} } },
+  })
+  return { result, output, calls }
+}
+
+test('route to a secondary only on explicit overload and charge the reported usage', async (t) => {
+  const { result, output, calls } = await run(t, [
+    new Response(null, { status: 429 }),
+    response(delta, finish, usage, '[DONE]'),
+  ])
+  assert.equal(calls.length, 2)
+  assert.equal(JSON.parse(calls[1].options.body).model, 'private-model')
+  assert.equal(calls[1].options.redirect, 'error')
+  assert.equal(JSON.parse(output[0]).model, 'chat')
+  assert.equal(output.at(-1), '[DONE]')
+  assert.deepEqual(result, { status: 'complete', cost: 36 })
+})
+
+test('an overload-only chain consumes zero tokens', async (t) => {
+  const { result } = await run(t, [
+    new Response(null, { status: 503 }),
+    new Response(null, { status: 429 }),
+  ])
+  assert.deepEqual(result, { status: 'overloaded', cost: 0 })
+})
+
+for (const [reason, frames] of [
+  ['missing terminal marker', [delta, finish]],
+  ['missing finish reason', [delta, '[DONE]']],
+  ['invalid frame after output', [delta, 'invalid']],
+  [
+    'invalid accounting',
+    [delta, finish, { ...usage, usage: { prompt_tokens: -1, completion_tokens: 2 } }, '[DONE]'],
+  ],
+  ['provider error', [delta, { error: 'untrusted', choices: [] }]],
 ]) {
-  test(scenario + ' yields ' + status, async t => {
-    const {send, stats} = await open(t)
-    const response = await send({scenario,limit})
-    assert.equal(response.status, 200)
-    assert.match(response.headers.get('content-type'), /event-stream/)
-    const events = (await response.text()).trim().split('\n\n').map(line => JSON.parse(line.slice(6)))
-    assert.deepEqual(events.pop(), {type:'finish', status, provider})
-    assert.equal(events.length, count)
-    assert.ok(events.every(e => e.provider === provider && e.type === 'delta'))
-    assert.equal(events.map(e=>e.text).join(''), count === 2 ? 'The answer' : 'The answer is 42.')
-    const m = await stats()
-    assert.equal(m.runs[status],1)
-    assert.equal(m.creditsAvailable,100-count)
+  test(reason + ' leaves a partial stream without replay', async (t) => {
+    const { result, output, calls } = await run(t, [
+      response(...frames),
+      response(finish, '[DONE]'),
+    ])
+    assert.equal(calls.length, 1)
+    assert.equal(result.status, 'partial')
+    assert.ok(!output.includes('[DONE]'))
   })
 }
-test('overlapping requests cannot overspend', async t => {
-  const {send,stats} = await open(t,4)
-  const responses = await Promise.all([send({}),send({})])
-  assert.deepEqual(responses.map(r=>r.status).sort(),[200,429])
-  await Promise.all(responses.map(r=>r.text()))
-  assert.equal((await stats()).creditsAvailable,0)
-})
-test('malformed parameters spend nothing', async t => {
-  const {send,stats} = await open(t,4)
-  for (const body of [null,[],{scenario:'unknown'},{limit:0},{limit:2.5},{limit:17}]) {
-    assert.equal((await send(body)).status,400)
-  }
-  assert.equal((await stats()).creditsAvailable,4)
-})
-test('cancelled consumer refunds only the unused reservation', async () => {
-  const w = new Wallet(4), metrics = counters()
-  const controller = new AbortController()
-  for await (const e of route({hold:w.reserve(4),signal:controller.signal,metrics})) {
-    assert.equal(e.type, 'delta')
-    controller.abort()
-  }
-  assert.equal(w.remaining,3)
-  assert.equal(metrics.runs.cancelled,1)
-})
-test('failure of both providers produces one terminal event', async () => {
-  const w = new Wallet(4), metrics = counters()
-  async function* offline() {throw Error('offline')}
-  const events = await Array.fromAsync(route({
-    hold:w.reserve(4),signal:new AbortController().signal,metrics,providerStream:offline
-  }))
-  assert.deepEqual(events,[{type:'finish',provider:'backup',status:'unavailable'}])
-  assert.equal(w.remaining,4)
+
+test('ambiguous upstream failure cannot trigger a second generation', async (t) => {
+  const { calls, result, output } = await run(t, [new Response(null, { status: 500 })])
+  assert.equal(calls.length, 1)
+  assert.equal(output.length, 0)
+  assert.equal(result.status, 'upstream_error')
 })

@@ -1,0 +1,88 @@
+{{- if or (lt (int .Values.deadlineMs) 100) (gt (int .Values.deadlineMs) 120000) }}
+{{- fail "deadlineMs must be between 100 and 120000" }}
+{{- end }}
+{{- if and .Values.autoscaling.enabled (lt (int .Values.autoscaling.maxReplicas) (int .Values.replicas)) }}
+{{- fail "autoscaling.maxReplicas must be at least replicas" }}
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  {{- if not .Values.autoscaling.enabled }}
+  replicas: {{ .Values.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 3
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: inference-gateway
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: {{ add 15 (div .Values.deadlineMs 1000) }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+      containers:
+        - name: gateway
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          env:
+            - name: DEADLINE_MS
+              value: {{ .Values.deadlineMs | quote }}
+            - name: ALLOW_HTTP
+              value: {{ .Values.allowHttp | quote }}
+            {{- range $key := list "TENANTS" "UPSTREAMS" "LEDGER_URL" }}
+            - name: {{ $key }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "existingSecret is required" $.Values.existingSecret }}
+                  key: {{ $key }}
+            {{- end }}
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: admin
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /ready
+              port: admin
+            periodSeconds: 3
+          livenessProbe:
+            httpGet:
+              path: /live
+              port: admin
+            periodSeconds: 10
+          startupProbe:
+            httpGet:
+              path: /live
+              port: admin
+            failureThreshold: 15
+            periodSeconds: 4
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}

@@ -1,0 +1,55 @@
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: {gateway-client: "true"}
+      ports:
+        - {port: 8080, protocol: TCP}
+    - from:
+        - podSelector:
+            matchLabels: {gateway-scraper: "true"}
+          {{- if .Values.monitor.scraperNamespace }}
+          namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.monitor.scraperNamespace | quote }}
+          {{- end }}
+      ports:
+        - {port: 9090, protocol: TCP}
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: kube-system}
+          podSelector:
+            matchLabels: {k8s-app: kube-dns}
+      ports:
+        - {port: 53, protocol: UDP}
+        - {port: 53, protocol: TCP}
+    - to:
+        - podSelector:
+            matchLabels: {gateway-ledger: "true"}
+      ports:
+        - {port: 6379, protocol: TCP}
+    {{- if .Values.allowHttp }}
+    - to:
+        - podSelector:
+            matchLabels: {gateway-fixture: "true"}
+      ports:
+        - {port: 9080, protocol: TCP}
+    {{- end }}
+    {{- range .Values.networkPolicy.providerCidrs }}
+    - to:
+        - ipBlock:
+            cidr: {{ . | quote }}
+      ports:
+        - {port: 443, protocol: TCP}
+    {{- end }}
+{{- end }}

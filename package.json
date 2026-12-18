@@ -1,9 +1,20 @@
 {
-  "name": "llm-gateway-lab",
-  "version": "1.0.0",
-  "description": "A local experiment in reliable LLM streaming, budgets and provider failover",
+  "name": "inference-gateway",
+  "version": "2.0.0",
+  "description": "Multi-tenant inference gateway with distributed budgets and stream-aware failover",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=22" },
-  "scripts": { "start": "node server.js", "test": "node --test", "demo": "node demo.js" }
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test test/*.test.js",
+    "demo": "node examples/demo.js",
+    "integration": "node --test test/integration/*.test.js"
+  },
+  "dependencies": {
+    "@prometheus-io/client": "0.16.1",
+    "redis": "5.12.5"
+  }
 }
