@@ -6,6 +6,8 @@ image:
 existingSecret: gateway-runtime
 deadlineMs: 30000
 allowHttp: false
+# Require every account in the runtime Secret to name its allowed providers.
+requireTenantRoutes: false
 resources:
   requests:
     cpu: 100m
