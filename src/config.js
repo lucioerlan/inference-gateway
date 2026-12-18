@@ -43,6 +43,10 @@ export function loadConfig(env = process.env) {
       throw Error('invalid provider')
     names.add(p.id)
   }
+  const strict = env.REQUIRE_TENANT_ROUTES ?? 'false'
+  if (!['true', 'false'].includes(strict)) throw Error('invalid route mode')
+  const index = new Map(providers.map((p) => [p.id, Object.freeze(p)]))
+  const plans = new Map()
   const tenants = new Map()
   names.clear()
   for (const t of accounts) {
@@ -58,9 +62,21 @@ export function loadConfig(env = process.env) {
       !valid(t.daily, 1000000000000)
     )
       throw Error('invalid tenant')
+    const routes = t.routes === undefined && strict === 'false' ? [...index.keys()] : t.routes
+    if (
+      !Array.isArray(routes) ||
+      routes.length === 0 ||
+      routes.length > index.size ||
+      new Set(routes).size !== routes.length ||
+      routes.some((id) => !index.has(id))
+    )
+      throw Error('invalid tenant routes')
     names.add(t.id)
-    tenants.set(t.keyHash, t)
+    plans.set(t.id, Object.freeze(routes.map((id) => index.get(id))))
+    // Keep credentials and route metadata out of the ledger boundary.
+    const { id, daily, parallel, rpm } = t
+    tenants.set(t.keyHash, Object.freeze({ id, daily, parallel, rpm }))
   }
   if (!env.LEDGER_URL) throw Error('missing ledger')
-  return { providers, tenants, deadline, ledgerURL: env.LEDGER_URL }
+  return { providers: Object.freeze(providers), plans, tenants, deadline, ledgerURL: env.LEDGER_URL }
 }

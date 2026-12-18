@@ -82,8 +82,11 @@ export function gateway(config, ledger, log = console.log) {
     res.on('close', () => controller.abort())
     // Byte-based preflight estimate with a framing allowance. Settle against
     // the actual provider usage, including overruns, when it is available.
+    // Bind the plan once. A reservation and every attempt share this exact set.
+    const providers = config.plans.get(tenant.id)
+    if (!providers?.length) return reject(503, 'route_unavailable')
     const estimate = Math.max(
-      ...config.providers.map(
+      ...providers.map(
         (p) => (size + payload.messages.length * 32) * p.input + payload.max_tokens * p.output,
       ),
     )
@@ -112,7 +115,7 @@ export function gateway(config, ledger, log = console.log) {
     }
     try {
       outcome = await relay({
-        providers: config.providers,
+        providers,
         payload,
         signal,
         send,

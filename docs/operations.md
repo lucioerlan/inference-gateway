@@ -6,8 +6,8 @@ Use a dedicated kind cluster and an explicit context. The script creates a fresh
 
 ```sh
 kind create cluster --name inference
-docker build --provenance=false -t inference-gateway:2.0.0 .
-kind load docker-image inference-gateway:2.0.0 --name inference
+docker build --provenance=false -t inference-gateway:2.1.0 .
+kind load docker-image inference-gateway:2.1.0 --name inference
 ./scripts/sandbox.sh kind-inference
 kubectl --context kind-inference -n inference-demo port-forward service/gateway 18081:8080 19091:9090
 ```
@@ -29,7 +29,7 @@ Use random high-entropy bearer tokens. SHA-256 here is a lookup digest for rando
 ```sh
 helm upgrade --install gateway ./chart -n inference \
   --set image.repository=registry.example.org/platform/inference-gateway \
-  --set-string image.tag=2.0.0 \
+  --set-string image.tag=2.1.0 \
   --set autoscaling.enabled=true \
   --set 'networkPolicy.providerCidrs[0]=192.0.2.8/32' \
   --wait --timeout 5m
@@ -40,6 +40,17 @@ The registry and CIDR above are reserved examples. Replace both. The default pol
 Only pods labeled `gateway-client=true` in the release namespace may reach port 8080 through the default policy. Terminate TLS at a trusted reverse proxy, disable response buffering, cap incoming connections and set the idle timeout above the provider deadline. Keep 9090 private. The chart disables service-account token mounting, drops capabilities and uses a read-only filesystem. Network policies require enforcement by the cluster network layer.
 
 The HorizontalPodAutoscaler requires resource metrics. CPU can stay low while streams accumulate. Compare `gateway_in_flight` and first-event latency with per-replica memory before raising limits. Autoscaling replicas leaves tenant quotas unchanged. A SIGTERM marks the process unready and stops new connections while outstanding streams drain.
+
+## Restrict destinations without changing tenant keys
+
+Add `"routes":["local","standby"]` to one entry in `TENANTS`. Both strings must exactly match provider IDs. Their order determines failover. Omitted lists use every provider in upstream order unless `REQUIRE_TENANT_ROUTES=true`. A null, empty, unknown or repeated route always fails startup.
+
+1. Upgrade all replicas to the route-aware image with the existing Secret. Previous versions ignore route lists. Keep restricted traffic paused until the new policy is active everywhere.
+2. Prepare a versioned Secret with explicit destinations for **every** tenant. Confirm where each upstream actually processes data. Names alone do not establish geography.
+3. Change `existingSecret` and set `requireTenantRoutes=true` in the same Helm upgrade. Wait for the old pods to terminate. Verify one restricted and one flexible account against a controlled overloaded provider.
+4. Resume traffic once the destinations and debits match. To revert, keep a route-aware image and a previously reviewed restricted Secret. Rolling back to a build that ignores routes can widen access.
+
+The process reads its plan at startup. A Secret update alone leaves running pods unchanged. NetworkPolicy enforces the pod's combined egress set. Use separate deployments and credentials for tenants that require hard infrastructure isolation.
 
 ## Observe and recover
 

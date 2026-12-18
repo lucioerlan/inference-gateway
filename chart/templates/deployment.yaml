@@ -54,6 +54,8 @@ spec:
           env:
             - name: DEADLINE_MS
               value: {{ .Values.deadlineMs | quote }}
+            - name: REQUIRE_TENANT_ROUTES
+              value: {{ .Values.requireTenantRoutes | quote }}
             - name: ALLOW_HTTP
               value: {{ .Values.allowHttp | quote }}
             {{- range $key := list "TENANTS" "UPSTREAMS" "LEDGER_URL" }}

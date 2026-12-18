@@ -1,6 +1,6 @@
 {
   "name": "inference-gateway",
-  "version": "2.0.0",
+  "version": "2.1.0",
   "description": "Multi-tenant inference gateway with distributed budgets and stream-aware failover",
   "private": true,
   "type": "module",

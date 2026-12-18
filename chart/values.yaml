@@ -1,11 +1,13 @@
 replicas: 2
 image:
   repository: inference-gateway
-  tag: "2.0.0"
+  tag: "2.1.0"
   pullPolicy: IfNotPresent
 existingSecret: gateway-runtime
 deadlineMs: 30000
 allowHttp: false
+# Require every account in the runtime Secret to name its allowed providers.
+requireTenantRoutes: false
 resources:
   requests:
     cpu: 100m
